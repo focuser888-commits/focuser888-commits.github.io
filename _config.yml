@@ -1,0 +1,16 @@
+title: 16GB AI LAB
+description: 消费级AI生产力创意实验室
+lang: zh-CN
+timezone: Asia/Shanghai
+theme: minima
+markdown: kramdown
+permalink: /articles/:slug/
+url: https://focuser888-commits.github.io
+baseurl: ''
+show_drafts: false
+defaults:
+  - scope:
+      path: ''
+      type: posts
+    values:
+      layout: post
