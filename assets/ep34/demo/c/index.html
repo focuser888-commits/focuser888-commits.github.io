@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="dark">
+<title>流沙 · 3D 动态沙漏 — EP34 V0</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #06070b; }
+  body { font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif; color: #e6d3ab; }
+  #app, #app canvas { position: fixed; inset: 0; display: block; }
+
+  #ui { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
+
+  #title { position: absolute; top: 26px; left: 32px; }
+  #title h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: 10px; color: #e8d5ae; text-shadow: 0 2px 12px rgba(0,0,0,.6); }
+  #title p { margin: 6px 0 0 2px; font-size: 10px; letter-spacing: 3.5px; color: rgba(230,211,171,.42); }
+
+  #hint { position: absolute; top: 32px; right: 36px; font-size: 12px; letter-spacing: 1.5px; color: rgba(255,255,255,.38); animation: hintFade 1.2s ease 7s forwards; }
+  @keyframes hintFade { to { opacity: 0; } }
+
+  #panel { position: absolute; left: 50%; bottom: 30px; transform: translateX(-50%); display: flex; align-items: center; gap: 20px; padding: 13px 26px; background: rgba(13,15,21,.58); border: 1px solid rgba(216,178,110,.16); border-radius: 16px; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); box-shadow: 0 10px 36px rgba(0,0,0,.5); pointer-events: auto; }
+  #timer { font-family: Consolas, 'Courier New', monospace; font-size: 15px; color: #dcc79c; letter-spacing: 1px; white-space: nowrap; }
+  #timer .sep { margin: 0 5px; color: rgba(220,199,156,.35); }
+  #bar { width: 190px; height: 3px; background: rgba(255,255,255,.10); border-radius: 2px; overflow: hidden; }
+  #barfill { height: 100%; width: 0%; background: linear-gradient(90deg, #b98d4f, #ecd096); border-radius: 2px; }
+  #pct { font-size: 12px; color: rgba(220,199,156,.6); width: 36px; text-align: right; font-family: Consolas, monospace; }
+
+  #panel button { font: inherit; font-size: 13px; letter-spacing: 3px; padding: 9px 20px 9px 23px; border-radius: 10px; border: 1px solid rgba(216,178,110,.38); background: rgba(216,178,110,.09); color: #ecd9b0; cursor: pointer; transition: background .25s, border-color .25s, box-shadow .25s; }
+  #panel button:hover { background: rgba(216,178,110,.20); border-color: rgba(216,178,110,.6); }
+  #panel button:disabled { opacity: .45; cursor: default; }
+  #btnFlip { background: linear-gradient(135deg, rgba(216,178,110,.28), rgba(216,178,110,.10)); }
+  #btnFlip.pulse { animation: pulse 1.8s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(216,178,110,.35); } 50% { box-shadow: 0 0 0 10px rgba(216,178,110,0); } }
+
+  #done { position: absolute; left: 50%; bottom: 108px; transform: translate(-50%, 10px); padding: 10px 26px; background: rgba(13,15,21,.72); border: 1px solid rgba(216,178,110,.3); border-radius: 12px; font-size: 13px; letter-spacing: 2.5px; color: #e8d5ae; opacity: 0; transition: opacity .6s, transform .6s; white-space: nowrap; }
+  #done.show { opacity: 1; transform: translate(-50%, 0); }
+
+  #foot { position: absolute; right: 36px; bottom: 20px; font-size: 10px; letter-spacing: 1px; color: rgba(255,255,255,.20); }
+
+  #err { display: none; position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 99; max-width: 82vw; padding: 9px 18px; background: rgba(122,32,32,.9); border: 1px solid rgba(255,120,120,.4); border-radius: 9px; color: #ffe3e3; font-size: 12px; font-family: Consolas, monospace; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<div id="ui">
+  <div id="title">
+    <h1>流沙</h1>
+    <p>HOURGLASS · EP34 · THREE.JS V0</p>
+  </div>
+  <div id="hint">拖拽旋转 · 滚轮缩放 · 空格翻转 · R 重新计时</div>
+  <div id="panel">
+    <div id="timer"><span id="elapsed">00:00</span><span class="sep">/</span><span id="total">01:00</span></div>
+    <div id="bar"><div id="barfill"></div></div>
+    <div id="pct">0%</div>
+    <button id="btnFlip" type="button">翻 转</button>
+    <button id="btnReset" type="button">重新计时</button>
+  </div>
+  <div id="done">沙已尽 —— 点击「翻转」重新开始</div>
+  <div id="foot">EP34 本地模型独立创作基线 · V0</div>
+</div>
+
+<div id="err"></div>
+
+<script src="lib/three.min.js"></script>
+<script src="lib/OrbitControls.js"></script>
+<script src="lib/RoomEnvironment.js"></script>
+<script src="src/hourglass.js"></script>
+<script src="src/sand.js"></script>
+<script src="src/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="dark">
+<title>3D 玻璃沙漏 · A0</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#0a0d15;}
+  #app{position:fixed;inset:0;}
+  canvas{display:block;}
+  #vig{position:fixed;inset:0;z-index:5;pointer-events:none;
+    background:radial-gradient(ellipse at 50% 42%,rgba(0,0,0,0) 55%,rgba(0,0,0,.55) 100%);}
+  #hud{position:fixed;top:22px;right:24px;z-index:10;padding:13px 20px 12px;border-radius:16px;
+    background:rgba(18,24,38,.55);border:1px solid rgba(160,190,255,.18);
+    backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+    box-shadow:0 8px 32px rgba(0,0,0,.45);color:#dfe8ff;user-select:none;min-width:172px;}
+  #hud .label{font:12px/1.4 "Segoe UI",system-ui,sans-serif;letter-spacing:.35em;color:#8fa3cc;text-align:right;}
+  #time{font:600 34px/1.15 Consolas,"JetBrains Mono",monospace;font-variant-numeric:tabular-nums;
+    letter-spacing:.04em;text-align:right;color:#eaf2ff;text-shadow:0 0 18px rgba(120,170,255,.35);}
+  #bar{margin-top:8px;height:3px;border-radius:2px;background:rgba(255,255,255,.12);overflow:hidden;}
+  #barfill{height:100%;width:100%;border-radius:2px;background:linear-gradient(90deg,#7fb2ff,#cfe4ff);}
+  #hud.done #time{color:#ffcf7d;text-shadow:0 0 18px rgba(255,180,80,.4);}
+  #hud.done #barfill{background:linear-gradient(90deg,#e8a24a,#ffd9a0);}
+  #hint{position:fixed;bottom:26px;left:50%;transform:translateX(-50%);z-index:10;white-space:nowrap;
+    font:13px/1.6 "Segoe UI",system-ui,sans-serif;color:#93a4c8;letter-spacing:.12em;
+    background:rgba(15,20,32,.5);border:1px solid rgba(140,170,230,.14);border-radius:999px;
+    padding:8px 22px;backdrop-filter:blur(10px);transition:opacity 1.2s;user-select:none;}
+  #title{position:fixed;top:24px;left:28px;z-index:10;color:#b9c6e4;user-select:none;pointer-events:none;}
+  #title h1{font:300 18px/1.3 "Segoe UI",system-ui,sans-serif;letter-spacing:.3em;margin:0;}
+  #title p{font:11px/1.6 Consolas,monospace;color:#5f6f92;letter-spacing:.15em;margin:4px 0 0;}
+  #err{position:fixed;inset:0;display:none;place-items:center;z-index:99;color:#cdd6ee;
+    font:14px/2 "Segoe UI",system-ui,sans-serif;text-align:center;background:#0a0d15;padding:0 12vw;}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="vig"></div>
+<div id="title"><h1>玻璃沙漏</h1><p>HOURGLASS · A0 · 60s COUNTDOWN</p></div>
+<div id="hud">
+  <div class="label" id="hudlabel">剩余时间</div>
+  <div id="time">01:00.0</div>
+  <div id="bar"><div id="barfill"></div></div>
+</div>
+<div id="hint">点击画面：翻转并重置 · 拖拽：旋转视角 · 滚轮：缩放</div>
+<div id="err"><div id="errmsg">无法加载 Three.js（本页通过 CDN 引入 three@0.160.0，需要网络连接）。<br>请联网后刷新页面。</div></div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+}}
+</script>
+<script>
+  window.addEventListener('error', function(e){
+    if (e.filename && e.filename.indexOf('three') >= 0)
+      document.getElementById('err').style.display = 'grid';
+  }, true);
+  setTimeout(function(){ if (!window.__HG_BOOTED) document.getElementById('err').style.display = 'grid'; }, 12000);
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+/* ================= 常量 ================= */
+const DURATION   = 60.0;     // 倒计时秒数（精准 1 分钟）
+const G          = 6.5;      // 沙粒重力加速度（世界单位/s^2）
+const N_TOTAL    = 16000;    // 沙子总颗粒数（体积当量）
+const EMIT_RATE  = N_TOTAL / DURATION;
+const GRAIN_R    = 0.034;    // 沙粒渲染半径
+const MAXA       = 420;      // 同时下落的沙粒上限
+const REPOSE     = 0.62;     // 安息角斜率 tan(32°)
+const OFF        = 0.028;    // 玻璃内壁到沙面的偏移
+const DIP        = 0.05;     // 上腔沙面中心漏斗深度
+const Y_LO = 0.035, Y_HI = 1.96;   // 上腔沙体高度范围
+const FLIP_MS = 900;
+
+/* ================= 剖面曲线（r,y）贝塞尔：颈→鼓腹→口 ================= */
+const BEZ = [[0.13,0.0],[0.78,0.34],[0.88,1.38],[0.46,2.02]];
+const Y_TOP = BEZ[3][1];
+function bez(t){
+  const u=1-t,[p0,p1,p2,p3]=BEZ;
+  const a=u*u*u,b=3*u*u*t,c=3*u*t*t,d=t*t*t;
+  return [a*p0[0]+b*p1[0]+c*p2[0]+d*p3[0], a*p0[1]+b*p1[1]+c*p2[1]+d*p3[1]];
+}
+const PS=256, pr=new Float64Array(PS+1), py=new Float64Array(PS+1);
+for(let i=0;i<=PS;i++){ const v=bez(i/PS); pr[i]=v[0]; py[i]=v[1]; }
+let peak=0; for(let i=1;i<=PS;i++) if(pr[i]>pr[peak]) peak=i;
+const R_MAX=pr[peak];
+function radiusAtY(y){          // 上腔内壁半径（py 单调递增，二分）
+  y=THREE.MathUtils.clamp(y,0,Y_TOP);
+  let lo=0,hi=PS;
+  while(lo<hi){ const m=(lo+hi)>>1; if(py[m]<y) lo=m+1; else hi=m; }
+  if(lo===0) return pr[0];
+  const y0=py[lo-1],y1=py[lo],f=y1>y0?(y-y0)/(y1-y0):0;
+  return pr[lo-1]+(pr[lo]-pr[lo-1])*f;
+}
+function risingY(r){            // 上升支（颈侧）y(r)
+  if(r<=pr[0]) return 0;
+  if(r>=R_MAX) return py[peak];
+  let lo=0,hi=peak;
+  while(lo<hi){ const m=(lo+hi)>>1; if(pr[m]<r) lo=m+1; else hi=m; }
+  if(lo===0) return py[0];
+  const r0=pr[lo-1],r1=pr[lo],f=r1>r0?(r-r0)/(r1-r0):0;
+  return py[lo-1]+(py[lo]-py[lo-1])*f;
+}
+function descendingY(r){        // 下降支（口侧）y(r)
+  if(r>=R_MAX) return py[peak];
+  if(r<=pr[PS]) return Y_TOP;
+  let lo=peak,hi=PS;
+  while(lo<hi){ const m=(lo+hi)>>1; if(pr[m]>r) lo=m+1; else hi=m; }
+  if(lo>=PS) return Y_TOP;
+  const r0=pr[lo-1],r1=pr[lo],f=r1!==r0?(r-r0)/(r1-r0):0;
+  return py[lo-1]+(py[lo]-py[lo-1])*f;
+}
+const CAP_TOP_Y=-1.98;                       // 下腔底盖顶面
+function floorYbot(r){ return r<=0.5 ? CAP_TOP_Y : -descendingY(r); }
+function ceilYbot(r){  return r<pr[0] ? -0.03 : -risingY(r)-0.02; }
+
+/* ================= 体积表与液面反解 ================= */
+const VOL_N=400, volT=new Float64Array(VOL_N+1);
+{ let acc=0; const dy=(Y_HI-Y_LO)/VOL_N;
+  for(let i=1;i<=VOL_N;i++){
+    const y0=Y_LO+(i-1)*dy, y1=Y_LO+i*dy;
+    const r0=Math.max(0,radiusAtY(y0)-OFF), r1=Math.max(0,radiusAtY(y1)-OFF);
+    acc+=Math.PI*(r0*r0+r0*r1+r1*r1)/3*dy; volT[i]=acc;
+  } }
+const V_TOTAL=volT[VOL_N], vGrain=V_TOTAL/N_TOTAL;
+function levelFromVol(v){
+  if(v<=0) return Y_LO;
+  if(v>=V_TOTAL) return Y_HI;
+  let lo=0,hi=VOL_N;
+  while(lo<hi){ const m=(lo+hi)>>1; if(volT[m]<v) lo=m+1; else hi=m; }
+  if(lo===0) return Y_LO;
+  const v0=volT[lo-1],v1=volT[lo],f=v1>v0?(v-v0)/(v1-v0):0;
+  return Y_LO+(lo-1+f)*(Y_HI-Y_LO)/VOL_N;
+}
+
+/* ================= 渲染器 / 场景 / 相机 ================= */
+const errBox=document.getElementById('err');
+let renderer;
+try{
+  renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
+}catch(e){
+  document.getElementById('errmsg').textContent='WebGL 初始化失败：'+e.message;
+  errBox.style.display='grid'; throw e;
+}
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(innerWidth,innerHeight);
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure=1.12;
+document.getElementById('app').appendChild(renderer.domElement);
+
+const scene=new THREE.Scene();
+{ // 背景渐变
+  const c=document.createElement('canvas'); c.width=16; c.height=512;
+  const g=c.getContext('2d'), gr=g.createLinearGradient(0,0,0,512);
+  gr.addColorStop(0,'#2a3752'); gr.addColorStop(0.55,'#171e31'); gr.addColorStop(1,'#0b0e17');
+  g.fillStyle=gr; g.fillRect(0,0,16,512);
+  const tx=new THREE.CanvasTexture(c); tx.colorSpace=THREE.SRGBColorSpace;
+  scene.background=tx;
+}
+const camera=new THREE.PerspectiveCamera(38,innerWidth/innerHeight,0.1,100);
+camera.position.set(0,0.9,7.6);
+
+const controls=new OrbitControls(camera,renderer.domElement);
+controls.target.set(0,-0.05,0);
+controls.enableDamping=true; controls.dampingFactor=0.06;
+controls.enablePan=false; controls.minDistance=4.5; controls.maxDistance=12;
+controls.minPolarAngle=0.2; controls.maxPolarAngle=1.52;
+controls.autoRotate=true; controls.autoRotateSpeed=0.7;
+
+/* ================= 环境反射（PMREM 程序化摄影棚） ================= */
+{
+  const env=new THREE.Scene();
+  env.background=new THREE.Color(0x0d1118);
+  const box=(w,h,rgb,pos,rot)=>{
+    const m=new THREE.Mesh(new THREE.PlaneGeometry(w,h),
+      new THREE.MeshBasicMaterial({side:THREE.DoubleSide}));
+    m.material.color.setRGB(rgb[0],rgb[1],rgb[2]);
+    m.position.set(pos[0],pos[1],pos[2]); m.rotation.set(rot[0],rot[1],rot[2]);
+    env.add(m);
+  };
+  box(7,3.2,[5.2,5.2,5.6],[0,5.2,3.2],[-Math.PI/2.6,0,0]);   // 顶部主柔光箱
+  box(1.6,6.5,[3.2,3.8,5.0],[-5.2,1.2,1.0],[0,Math.PI/2,0]); // 左侧冷色灯 strip
+  box(1.3,5.5,[5.0,3.7,2.3],[5.2,0.6,-1.0],[0,-Math.PI/2,0]);// 右侧暖色灯 strip
+  box(4.5,2.2,[1.8,2.2,3.4],[0,2.2,-5.2],[0,0,0]);           // 背部轮廓光
+  box(9,9,[0.95,1.0,1.2],[0,-4.2,0],[-Math.PI/2,0,0]);       // 地面反弹
+  box(10,6,[1.1,1.4,2.1],[0,0.5,-6.0],[0,0,0]);              // 背部透射光（提升玻璃通透感）
+  const pmrem=new THREE.PMREMGenerator(renderer);
+  scene.environment=pmrem.fromScene(env,0.04).texture;
+  pmrem.dispose();
+}
+{
+  const key=new THREE.DirectionalLight(0xffffff,2.0); key.position.set(4,6,5); scene.add(key);
+  const rim=new THREE.DirectionalLight(0x88bbff,1.1); rim.position.set(-5,2,-4); scene.add(rim);
+  const warm=new THREE.DirectionalLight(0xffd9a0,0.45); warm.position.set(0,-3,3); scene.add(warm);
+}
+
+/* ================= 材质 ================= */
+function makeNoiseTex(){
+  const s=256,c=document.createElement('canvas'); c.width=c.height=s;
+  const g=c.getContext('2d'),img=g.createImageData(s,s);
+  for(let i=0;i<img.data.length;i+=4){
+    const v=110+(Math.random()*90)|0;
+    img.data[i]=img.data[i+1]=img.data[i+2]=v; img.data[i+3]=255;
+  }
+  g.putImageData(img,0,0);
+  const t=new THREE.CanvasTexture(c);
+  t.wrapS=t.wrapT=THREE.RepeatWrapping;
+  return t;
+}
+const noiseTex=makeNoiseTex();
+const glassMat=new THREE.MeshPhysicalMaterial({
+  color:0xf4fbff, metalness:0, roughness:0.045,
+  transmission:1.0, thickness:0.32, ior:1.52,
+  clearcoat:1.0, clearcoatRoughness:0.06,
+  attenuationColor:new THREE.Color(0xbfe8ee), attenuationDistance:2.5,
+  envMapIntensity:1.4, specularIntensity:1.0, side:THREE.DoubleSide
+});
+const brassMat=new THREE.MeshStandardMaterial({
+  color:0xd4af37, metalness:0.95, roughness:0.3, envMapIntensity:1.25
+});
+const sandBase=new THREE.Color(0xe0b878);
+const sandMat=new THREE.MeshStandardMaterial({
+  color:0xffffff, roughness:0.92, metalness:0,
+  bumpMap:noiseTex, bumpScale:0.25, side:THREE.DoubleSide
+});
+sandMat.color.copy(sandBase);
+const pileMat=sandMat.clone();
+pileMat.vertexColors=true; pileMat.transparent=true; pileMat.alphaTest=0.01;
+
+/* ================= 沙漏主体 ================= */
+const hgGroup=new THREE.Group();      // 翻转动画作用组
+scene.add(hgGroup);
+{ // 玻璃：完整轮廓 lathe（下口→颈→上口）
+  const pts=[];
+  for(let i=PS;i>=0;i--) pts.push(new THREE.Vector2(pr[i],-py[i]));
+  for(let i=1;i<=PS;i++) pts.push(new THREE.Vector2(pr[i],py[i]));
+  const glass=new THREE.Mesh(new THREE.LatheGeometry(pts,96),glassMat);
+  hgGroup.add(glass);
+}
+{ // 黄铜框架：上下端板（半径大于柱圈，承载立柱）+ 饰环 + 四柱（45° 斜置避开正视）
+  const plateT=new THREE.Mesh(new THREE.CylinderGeometry(1.12,1.18,0.12,56),brassMat);
+  plateT.position.y=2.08; hgGroup.add(plateT);
+  const plateB=new THREE.Mesh(new THREE.CylinderGeometry(1.18,1.26,0.14,56),brassMat);
+  plateB.position.y=-2.09; hgGroup.add(plateB);
+  const ringGeo=new THREE.TorusGeometry(0.50,0.035,12,48);
+  const rB=new THREE.Mesh(ringGeo,brassMat); rB.rotation.x=Math.PI/2; rB.position.y=-2.0; hgGroup.add(rB);
+  const rT=new THREE.Mesh(ringGeo,brassMat); rT.rotation.x=Math.PI/2; rT.position.y=2.0; hgGroup.add(rT);
+  const pilGeo=new THREE.CylinderGeometry(0.040,0.050,4.28,14);
+  for(let k=0;k<4;k++){
+    const a=Math.PI/4+k*Math.PI/2;
+    const p=new THREE.Mesh(pilGeo,brassMat);
+    p.position.set(Math.cos(a)*1.02,0,Math.sin(a)*1.02);
+    hgGroup.add(p);
+  }
+}
+{ // 地面软阴影
+  const c=document.createElement('canvas'); c.width=c.height=256;
+  const g=c.getContext('2d');
+  const gr=g.createRadialGradient(128,128,10,128,128,126);
+  gr.addColorStop(0,'rgba(0,0,0,0.5)'); gr.addColorStop(1,'rgba(0,0,0,0)');
+  g.fillStyle=gr; g.fillRect(0,0,256,256);
+  const tx=new THREE.CanvasTexture(c);
+  const sh=new THREE.Mesh(new THREE.PlaneGeometry(5.2,5.2),
+    new THREE.MeshBasicMaterial({map:tx,transparent:true,depthWrite:false}));
+  sh.rotation.x=-Math.PI/2; sh.position.y=-2.34; scene.add(sh);
+}
+
+/* ================= 上腔沙体（参数化网格，每帧重写） ================= */
+const TS_RINGS=33, TS_SEG=64;
+const tsPos=new Float32Array(TS_RINGS*TS_SEG*3);
+const tsGeo=new THREE.BufferGeometry();
+{
+  const uv=new Float32Array(TS_RINGS*TS_SEG*2), idx=[];
+  for(let j=0;j<TS_RINGS;j++)for(let i=0;i<TS_SEG;i++){
+    const k=(j*TS_SEG+i);
+    uv[k*2]=i/TS_SEG*3; uv[k*2+1]=j/(TS_RINGS-1)*2;
+  }
+  for(let j=0;j<TS_RINGS-1;j++)for(let i=0;i<TS_SEG;i++){
+    const a=j*TS_SEG+i, b=j*TS_SEG+(i+1)%TS_SEG,
+          c=(j+1)*TS_SEG+i, d=(j+1)*TS_SEG+(i+1)%TS_SEG;
+    idx.push(a,c,b, b,c,d);
+  }
+  tsGeo.setIndex(idx);
+  tsGeo.setAttribute('position',new THREE.BufferAttribute(tsPos,3));
+  tsGeo.setAttribute('uv',new THREE.BufferAttribute(uv,2));
+}
+const topSand=new THREE.Mesh(tsGeo,sandMat);
+topSand.frustumCulled=false;
+hgGroup.add(topSand);
+
+/* ================= 下腔沙堆（极坐标高度场） ================= */
+const R_GRID=R_MAX-0.05, NR=30, NTH=56;
+const dr=R_GRID/NR, dth=Math.PI*2/NTH;
+const rings=new Float64Array(NR), thetas=new Float64Array(NTH);
+const floorR=new Float64Array(NR), ceilR=new Float64Array(NR);
+for(let j=0;j<NR;j++){ rings[j]=(j+0.5)*dr; floorR[j]=floorYbot(rings[j]); ceilR[j]=ceilYbot(rings[j]); }
+for(let t=0;t<NTH;t++) thetas[t]=t*dth;
+const NV=NR*NTH;
+const hs=new Float32Array(NV);            // 沙堆高度（相对各自底部）
+const lump=new Float32Array(NV);          // 表面颗粒噪声
+const pilePos=new Float32Array(NV*3), pileCol=new Float32Array(NV*4);
+const pileXZ=new Float32Array(NV*2);
+const pileGeo=new THREE.BufferGeometry();
+{
+  const uv=new Float32Array(NV*2), idx=[];
+  for(let j=0;j<NR;j++)for(let t=0;t<NTH;t++){
+    const ci=j*NTH+t;
+    lump[ci]=(Math.random()*2-1);
+    pileXZ[ci*2]=rings[j]*Math.cos(thetas[t]);
+    pileXZ[ci*2+1]=rings[j]*Math.sin(thetas[t]);
+    uv[ci*2]=t/NTH*4; uv[ci*2+1]=j/NR*3;
+    const sh=0.90+Math.random()*0.2;
+    pileCol[ci*4]=Math.min(1,sandBase.r*sh);
+    pileCol[ci*4+1]=Math.min(1,sandBase.g*sh);
+    pileCol[ci*4+2]=Math.min(1,sandBase.b*sh);
+    pileCol[ci*4+3]=0;
+    if(j<NR-1){
+      const a=ci,b=j*NTH+(t+1)%NTH,c=(j+1)*NTH+t,d=(j+1)*NTH+(t+1)%NTH;
+      idx.push(a,c,b, b,c,d);
+    }
+  }
+  pileGeo.setIndex(idx);
+  pileGeo.setAttribute('position',new THREE.BufferAttribute(pilePos,3));
+  pileGeo.setAttribute('color',new THREE.BufferAttribute(pileCol,4));
+  pileGeo.setAttribute('uv',new THREE.BufferAttribute(uv,2));
+}
+const pileMesh=new THREE.Mesh(pileGeo,pileMat);
+pileMesh.frustumCulled=false;
+hgGroup.add(pileMesh);
+
+/* ================= 下落沙粒（InstancedMesh） ================= */
+const gp=new Float32Array(MAXA*3), gv=new Float32Array(MAXA*3), gr=new Float32Array(MAXA*3);
+let activeCount=0;
+const grainGeo=new THREE.TetrahedronGeometry(GRAIN_R);
+const stream=new THREE.InstancedMesh(grainGeo,sandMat,MAXA);
+stream.frustumCulled=false;
+stream.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+hgGroup.add(stream);
+const dummy=new THREE.Object3D();
+for(let i=0;i<MAXA;i++){ dummy.position.set(0,-99,0); dummy.scale.set(0,0,0); dummy.updateMatrix(); stream.setMatrixAt(i,dummy.matrix); }
+
+/* ================= 状态与 DOM ================= */
+const hudEl=document.getElementById('hud'), timeEl=document.getElementById('time'),
+      barEl=document.getElementById('barfill'), labelEl=document.getElementById('hudlabel'),
+      hintEl=document.getElementById('hint');
+let cState='running';            // running | waiting | done
+let startTs=performance.now();
+let clockOffset=0;               // ff 快进后的时钟修正
+let curP=0, emitted=0;
+let flipAnim=null;
+let dir=1;                       // 翻转奇偶：+1 常态 / -1 倒置（沙模拟规范系映射）
+let lastTimeStr='';
+
+function fmtTime(s){
+  const m=Math.floor(s/60), ss=Math.floor(s%60), d=Math.floor((s*10)%10);
+  return String(m).padStart(2,'0')+':'+String(ss).padStart(2,'0')+'.'+d;
+}
+function smooth01(a,b,x){ const t=THREE.MathUtils.clamp((x-a)/(b-a),0,1); return t*t*(3-2*t); }
+
+function resetSand(){
+  emitted=0; activeCount=0; hs.fill(0); curP=0;
+  writeTopSand(Y_HI); writePile(); writeGrains();
+}
+function onDone(){
+  hudEl.classList.add('done');
+  labelEl.textContent='时间到 · 点击翻转';
+}
+function startFlip(){
+  if(flipAnim) return;
+  dir=-dir;                 // 先切换方向因子，再按新姿态重置沙体
+  resetSand();
+  cState='waiting';
+  hudEl.classList.remove('done');
+  labelEl.textContent='剩余时间';
+  timeEl.textContent=fmtTime(DURATION);
+  barEl.style.width='100%';
+  flipAnim={from:hgGroup.rotation.z,to:hgGroup.rotation.z+Math.PI,t0:performance.now()};
+  hintEl.style.opacity='0';
+}
+
+/* ================= 沙粒生成 / 移除 / 沉积 ================= */
+function spawnGrain(){
+  const i=activeCount++;
+  const a=Math.random()*Math.PI*2, rr=Math.sqrt(Math.random())*0.045;
+  gp[i*3]=Math.cos(a)*rr; gp[i*3+1]=0.01; gp[i*3+2]=Math.sin(a)*rr;
+  gv[i*3]=(Math.random()-0.5)*0.22;
+  gv[i*3+1]=-0.25-Math.random()*0.25;
+  gv[i*3+2]=(Math.random()-0.5)*0.22;
+  gr[i*3]=Math.random()*6.283; gr[i*3+1]=Math.random()*6.283; gr[i*3+2]=Math.random()*6.283;
+}
+function removeGrain(i){
+  const l=--activeCount;
+  if(l!==i){
+    gp[i*3]=gp[l*3]; gp[i*3+1]=gp[l*3+1]; gp[i*3+2]=gp[l*3+2];
+    gv[i*3]=gv[l*3]; gv[i*3+1]=gv[l*3+1]; gv[i*3+2]=gv[l*3+2];
+    gr[i*3]=gr[l*3]; gr[i*3+1]=gr[l*3+1]; gr[i*3+2]=gr[l*3+2];
+  }
+}
+function deposit(ci,V){   // 落点级联沉积（限幅外溢），避免单格尖峰
+  let ring=Math.floor(ci/NTH), ti=ci%NTH, rem=V;
+  for(let k=0;k<6&&rem>1e-9;k++){
+    const area=dth*rings[ring]*dr;
+    let dy=area>1e-9?rem/area:0;
+    if(dy>0.05){ dy=0.05; rem-=dy*area; } else { rem=0; }
+    hs[ring*NTH+ti]+=dy;
+    ring++; if(ring>NR-1) ring=NR-1;
+  }
+  if(rem>1e-9) hs[(NR-1)*NTH+ti]+=rem/(dth*rings[NR-1]*dr);
+}
+
+/* ================= 物理步（规范沙世界：sy 轴恒为“当前朝上”方向） ================= */
+function stepSim(dt,nowMs){
+  if(cState==='running'){
+    const el=(nowMs-startTs)/1000+clockOffset;
+    curP=THREE.MathUtils.clamp(el/DURATION,0,1);
+    if(el>=DURATION){ curP=1; cState='done'; onDone(); }
+  } else {
+    curP=cState==='done'?1:0;
+  }
+  // 发射：债务驱动，与时钟严格一致（后台挂起恢复后可追补）
+  if(cState==='running'){
+    const target=Math.floor(curP*N_TOTAL);
+    let n=Math.min(target-emitted,Math.ceil(EMIT_RATE*dt),90);
+    while(n-->0&&activeCount<MAXA){ spawnGrain(); emitted++; }
+  }
+  // 沙粒积分（规范系）
+  for(let i=activeCount-1;i>=0;i--){
+    gv[i*3+1]-=G*dt;
+    gp[i*3]+=gv[i*3]*dt; gp[i*3+1]+=gv[i*3+1]*dt; gp[i*3+2]+=gv[i*3+2]*dt;
+    let x=gp[i*3], y=gp[i*3+1], z=gp[i*3+2];
+    if(y<0){
+      const r=Math.hypot(x,z);
+      const rmax=radiusAtY(-y)-OFF-0.02;
+      if(r>rmax&&r>1e-6){
+        const s=rmax/r; x*=s; z*=s; gp[i*3]=x; gp[i*3+2]=z;
+        const nx=x/rmax, nz=z/rmax, vr=gv[i*3]*nx+gv[i*3+2]*nz;
+        if(vr>0){ gv[i*3]-=vr*nx*1.4; gv[i*3+2]-=vr*nz*1.4; }
+      }
+      let ring=Math.floor(Math.hypot(x,z)/dr); if(ring>NR-1)ring=NR-1;
+      let th=Math.atan2(z,x); if(th<0)th+=Math.PI*2;
+      const ti=Math.min(NTH-1,Math.floor(th/dth));
+      const ci=ring*NTH+ti;
+      if(y<=floorR[ring]+hs[ci]+GRAIN_R||y<-2.05){
+        deposit(ci,vGrain);
+        removeGrain(i);
+        continue;
+      }
+    }
+    if(y<-2.3) removeGrain(i);
+  }
+  // 雪崩松弛（安息角 REPOSE）
+  for(let it=0;it<2;it++){
+    for(let j=0;j<NR;j++){
+      const dTan=rings[j]*dth, thrR=REPOSE*dr;
+      for(let t=0;t<NTH;t++){
+        const ci=j*NTH+t;
+        if(j>0){
+          const n=ci-NTH, d=hs[ci]-hs[n];
+          if(d>thrR){ const q=(d-thrR)*0.25; hs[ci]-=q; hs[n]+=q; }
+        }
+        if(j<NR-1){
+          const n=ci+NTH, d=hs[ci]-hs[n];
+          if(d>thrR){ const q=(d-thrR)*0.25; hs[ci]-=q; hs[n]+=q; }
+        }
+        { const n=j*NTH+(t+1)%NTH, d=hs[ci]-hs[n], thr=REPOSE*dTan;
+          if(d>thr){ const q=(d-thr)*0.25; hs[ci]-=q; hs[n]+=q; } }
+        { const n=j*NTH+(t+NTH-1)%NTH, d=hs[ci]-hs[n], thr=REPOSE*dTan;
+          if(d>thr){ const q=(d-thr)*0.25; hs[ci]-=q; hs[n]+=q; } }
+      }
+    }
+  }
+  // 沙堆上下界（玻璃壁约束）
+  for(let j=0;j<NR;j++){
+    const ceil=ceilR[j], flo=floorR[j];
+    for(let t=0;t<NTH;t++){
+      const ci=j*NTH+t;
+      if(flo+hs[ci]>ceil) hs[ci]=ceil-flo;
+      if(hs[ci]<0) hs[ci]=0;
+    }
+  }
+}
+
+/* ================= 网格写入（规范系 sy → 局部系 y = dir*sy） ================= */
+function writeTopSand(L){
+  const rCap=Math.max(0.001,radiusAtY(L)-OFF);
+  for(let j=0;j<TS_RINGS;j++){
+    let r,ys;
+    if(j<=12){ const f=j/12; r=rCap*f; ys=L-DIP*(1-f*f); }
+    else if(j<=31){ const g2=(j-12)/19; ys=L-(L-Y_LO)*g2; r=Math.max(0.001,radiusAtY(ys)-OFF); }
+    else { r=0; ys=Y_LO-0.008; }
+    const y=dir*ys;
+    for(let i=0;i<TS_SEG;i++){
+      const a=i/TS_SEG*Math.PI*2, k=(j*TS_SEG+i)*3;
+      tsPos[k]=r*Math.cos(a); tsPos[k+1]=y; tsPos[k+2]=r*Math.sin(a);
+    }
+  }
+  tsGeo.attributes.position.needsUpdate=true;
+  tsGeo.computeVertexNormals();
+}
+function writePile(){
+  for(let ci=0;ci<NV;ci++){
+    const h=hs[ci];
+    pilePos[ci*3]=pileXZ[ci*2];
+    pilePos[ci*3+1]=dir*(floorR[Math.floor(ci/NTH)]+h+lump[ci]*0.013*Math.min(1,h/0.05));
+    pilePos[ci*3+2]=pileXZ[ci*2+1];
+    pileCol[ci*4+3]=smooth01(0.004,0.035,h);
+  }
+  pileGeo.attributes.position.needsUpdate=true;
+  pileGeo.attributes.color.needsUpdate=true;
+  pileGeo.computeVertexNormals();
+}
+function writeGrains(){
+  for(let i=0;i<MAXA;i++){
+    if(i<activeCount){
+      dummy.position.set(gp[i*3],dir*gp[i*3+1],gp[i*3+2]);
+      dummy.rotation.set(gr[i*3],gr[i*3+1],gr[i*3+2]);
+      dummy.scale.set(1,1,1);
+      dummy.updateMatrix();
+      stream.setMatrixAt(i,dummy.matrix);
+    } else {
+      dummy.position.set(0,-99,0); dummy.rotation.set(0,0,0); dummy.scale.set(0,0,0);
+      dummy.updateMatrix();
+      stream.setMatrixAt(i,dummy.matrix);
+    }
+  }
+  stream.instanceMatrix.needsUpdate=true;
+}
+
+/* ================= HUD ================= */
+function updateHud(){
+  const rem=DURATION*(1-curP);
+  const s=fmtTime(rem);
+  if(s!==lastTimeStr){ timeEl.textContent=s; lastTimeStr=s; }
+  barEl.style.width=(rem/DURATION*100).toFixed(2)+'%';
+}
+
+/* ================= 交互：点击翻转（区分拖拽） ================= */
+let downX=0,downY=0,downT=0;
+renderer.domElement.addEventListener('pointerdown',e=>{
+  downX=e.clientX; downY=e.clientY; downT=performance.now();
+});
+renderer.domElement.addEventListener('pointerup',e=>{
+  const dx=e.clientX-downX, dy=e.clientY-downY;
+  if(dx*dx+dy*dy<36&&performance.now()-downT<600) startFlip();
+});
+addEventListener('resize',()=>{
+  camera.aspect=innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+});
+setTimeout(()=>{ hintEl.style.opacity='0'; },9000);
+
+/* ================= URL 参数 ff=N：快进模拟 N 秒（截图验收用，确定性） ================= */
+const ff=Math.min(60,parseFloat(new URLSearchParams(location.search).get('ff')||'0')||0);
+if(ff>0){
+  cState='running';
+  const vNow0=performance.now();
+  startTs=vNow0; clockOffset=0;
+  const sdt=1/60;
+  for(let t=0;t<ff;t+=sdt) stepSim(sdt,vNow0+t*1000);
+  clockOffset=ff-(performance.now()-vNow0)/1000;
+}
+
+/* ================= 主循环 ================= */
+function easeInOutCubic(t){ return t<0.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2; }
+let lastT=performance.now();
+function tick(){
+  requestAnimationFrame(tick);
+  const now=performance.now();
+  let dt=(now-lastT)/1000; lastT=now;
+  if(dt>0.05)dt=0.05;
+  stepSim(dt,now);
+  if(flipAnim){
+    const t=Math.min(1,(now-flipAnim.t0)/FLIP_MS);
+    hgGroup.rotation.z=flipAnim.from+(flipAnim.to-flipAnim.from)*easeInOutCubic(t);
+    if(t>=1){
+      hgGroup.rotation.z=flipAnim.to%(Math.PI*2);
+      flipAnim=null;
+      cState='running'; startTs=performance.now(); clockOffset=0;
+    }
+  }
+  const L=levelFromVol(V_TOTAL*(1-curP));
+  if(L<0.07){ topSand.visible=false; }
+  else { topSand.visible=true; writeTopSand(L); }
+  writePile();
+  writeGrains();
+  updateHud();
+  controls.update();
+  renderer.render(scene,camera);
+}
+resetSand();
+tick();
+window.__HG_BOOTED=true;
+</script>
+</body>
+</html>
